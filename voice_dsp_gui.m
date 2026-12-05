@@ -26,50 +26,56 @@ function voice_dsp_gui()
     error('No fx_*.m effect files found in: %s', effects_dir);
   end
 
-  % 4. Initialize Application State
+  % 4. Discover Linux microphone sources (excluding speaker monitors)
+  [mic_labels, mic_devices] = detect_mic_sources();
+
+  % 5. Initialize Application State
   state.fs = 44100;
   t_default = (0:state.fs*1.5 - 1)' / state.fs;
   state.raw_audio = 0.4 * sin(2*pi*150*t_default) .* (0.5 + 0.5*sin(2*pi*3*t_default)) ...
                   + 0.2 * sin(2*pi*450*t_default);
   state.proc_audio = state.raw_audio;
   state.plugins = plugins;
+  state.mic_devices = mic_devices;
   state.chain = {};
   state.selected_idx = 0;
   state.player = [];
 
-  % 5. Build GNU Octave Compatible Figure & Controls
+  % 6. Build GNU Octave Compatible Figure & Controls
   fig = figure('Name', 'Modular Voice DSP Processor (GNU Octave)', ...
                'NumberTitle', 'off', ...
-               'Position', [100, 80, 1100, 680], ...
+               'Position', [100, 80, 1120, 680], ...
                'MenuBar', 'none', ...
                'Resize', 'on', ...
                'CloseRequestFcn', @cb_close);
 
-  % --- Top Bar: Audio I/O & Playback ---
-  uicontrol(fig, 'Style', 'pushbutton', 'String', 'Record Mic (3s)', ...
-            'Units', 'normalized', 'Position', [0.02, 0.93, 0.12, 0.05], ...
+  % --- Top Bar: Audio I/O, Mic Selector & Playback ---
+  uicontrol(fig, 'Style', 'pushbutton', 'String', 'Record (3s)', ...
+            'Units', 'normalized', 'Position', [0.02, 0.93, 0.10, 0.048], ...
             'Callback', @cb_record);
+  state.pop_mic = uicontrol(fig, 'Style', 'popupmenu', 'String', mic_labels, ...
+            'Units', 'normalized', 'Position', [0.13, 0.93, 0.14, 0.048]);
   uicontrol(fig, 'Style', 'pushbutton', 'String', 'Load WAV', ...
-            'Units', 'normalized', 'Position', [0.15, 0.93, 0.10, 0.05], ...
+            'Units', 'normalized', 'Position', [0.28, 0.93, 0.08, 0.048], ...
             'Callback', @cb_load_wav);
-  uicontrol(fig, 'Style', 'pushbutton', 'String', 'Save Output WAV', ...
-            'Units', 'normalized', 'Position', [0.26, 0.93, 0.12, 0.05], ...
+  uicontrol(fig, 'Style', 'pushbutton', 'String', 'Save WAV', ...
+            'Units', 'normalized', 'Position', [0.37, 0.93, 0.09, 0.048], ...
             'Callback', @cb_save_wav);
 
   uicontrol(fig, 'Style', 'pushbutton', 'String', 'Play Original', ...
-            'Units', 'normalized', 'Position', [0.42, 0.93, 0.11, 0.05], ...
+            'Units', 'normalized', 'Position', [0.48, 0.93, 0.09, 0.048], ...
             'Callback', {@cb_play, 'raw'});
   uicontrol(fig, 'Style', 'pushbutton', 'String', 'Play Cascaded', ...
-            'Units', 'normalized', 'Position', [0.54, 0.93, 0.11, 0.05], ...
+            'Units', 'normalized', 'Position', [0.58, 0.93, 0.09, 0.048], ...
             'Callback', {@cb_play, 'proc'});
   uicontrol(fig, 'Style', 'pushbutton', 'String', 'Stop', ...
-            'Units', 'normalized', 'Position', [0.66, 0.93, 0.07, 0.05], ...
+            'Units', 'normalized', 'Position', [0.68, 0.93, 0.05, 0.048], ...
             'Callback', @cb_stop);
 
   state.lbl_status = uicontrol(fig, 'Style', 'text', ...
             'String', 'Ready (Default test tone loaded)', ...
             'HorizontalAlignment', 'left', ...
-            'Units', 'normalized', 'Position', [0.75, 0.93, 0.23, 0.045]);
+            'Units', 'normalized', 'Position', [0.74, 0.93, 0.24, 0.048]);
 
   % --- Left Panel: Available Effect Plugins ---
   uicontrol(fig, 'Style', 'text', 'String', 'Available Effects (effects/)', ...
@@ -131,7 +137,7 @@ function voice_dsp_gui()
   guidata(fig, state);
   process_and_plot(fig);
 
-  % 6. Keep Octave alive until the user closes the GUI window
+  % 7. Keep Octave alive until the user closes the GUI window
   if ishandle(fig)
     uiwait(fig);
   end
@@ -148,6 +154,33 @@ function plugins = load_plugins(folder_path)
     meta = feval(func_name);
     meta.func_name = func_name;
     plugins{end+1} = meta;
+  end
+end
+
+function [labels, devices] = detect_mic_sources()
+  labels = {'Mic: System Default'};
+  devices = {''};
+
+  if isunix() && ~ismac()
+    [st, out] = system('pactl list short sources 2>/dev/null');
+    if st == 0 && ~isempty(strtrim(out))
+      lines = strsplit(strtrim(out), '\n');
+      for i = 1:length(lines)
+        cols = strsplit(strtrim(lines{i}), '\t');
+        if length(cols) >= 2
+          src_name = strtrim(cols{2});
+          % Skip speaker loopback monitor devices
+          if isempty(strfind(src_name, '.monitor'))
+            devices{end+1} = src_name;
+            short_lbl = src_name;
+            if length(short_lbl) > 26
+              short_lbl = ['...' short_lbl(end-22:end)];
+            end
+            labels{end+1} = short_lbl;
+          end
+        end
+      end
+    end
   end
 end
 
@@ -213,10 +246,7 @@ end
 %  GUI CALLBACKS
 %  ========================================================================
 function cb_close(src, ~)
-  state = guidata(src);
-  if ~isempty(state) && isfield(state, 'player') && ~isempty(state.player)
-    try, stop(state.player); catch, end
-  end
+  cb_stop(src, []);
   try, uiresume(src); catch, end
   delete(src);
 end
@@ -305,14 +335,12 @@ function cb_param_edit(src, ~, param_idx)
   raw_str = get(src, 'String');
   val = str2double(raw_str);
 
-  % Revert if input is not a valid finite real number
   if isnan(val) || isinf(val) || ~isreal(val)
     set(src, 'String', num2str(blk.params(param_idx)));
     set(state.lbl_status, 'String', 'Invalid number entered; reverted.');
     return;
   end
 
-  % Clamp value to safe plugin bounds
   p_min = blk.param_min(param_idx);
   p_max = blk.param_max(param_idx);
   clamped_val = min(max(val, p_min), p_max);
@@ -377,21 +405,109 @@ end
 function cb_record(src, ~)
   fig = ancestor(src, 'figure');
   state = guidata(fig);
-  try
-    set(state.lbl_status, 'String', 'Recording 3 seconds... Speak now!');
-    drawnow;
-    rec = audiorecorder(state.fs, 16, 1);
-    recordblocking(rec, 3);
-    y = getaudiodata(rec);
-    if max(abs(y)) > 0
-      y = y / max(abs(y)) * 0.9;
+  set(state.lbl_status, 'String', 'Recording 3 seconds... Speak now!');
+  drawnow;
+
+  y = [];
+  recorded_ok = false;
+  backend_used = '';
+
+  if isunix() && ~ismac()
+    tmp_wav = [tempname() '.wav'];
+    mic_idx = get(state.pop_mic, 'Value');
+    mic_dev = state.mic_devices{mic_idx};
+
+    % 1. Prefer parecord with explicit 16-bit little-endian WAV format
+    if system('which parecord >/dev/null 2>&1') == 0
+      dev_flag = '';
+      if ~isempty(mic_dev)
+        dev_flag = sprintf('-d "%s"', mic_dev);
+      end
+      cmd = sprintf('timeout -s INT 3 parecord %s --file-format=wav --rate=%d --channels=1 --format=s16le "%s" >/dev/null 2>&1', ...
+                    dev_flag, state.fs, tmp_wav);
+      system(cmd);
+      if has_valid_audio_file(tmp_wav)
+        backend_used = 'parecord';
+      end
     end
-    state.raw_audio = y(:);
-    set(state.lbl_status, 'String', 'Recorded 3.0s voice clip');
-    guidata(fig, state);
-    process_and_plot(fig);
-  catch err
-    set(state.lbl_status, 'String', ['Mic error: ' err.message]);
+
+    % 2. Fallback to PipeWire native recorder
+    if ~has_valid_audio_file(tmp_wav) && system('which pw-record >/dev/null 2>&1') == 0
+      tgt_flag = '';
+      if ~isempty(mic_dev)
+        tgt_flag = sprintf('--target "%s"', mic_dev);
+      end
+      cmd = sprintf('timeout -s INT 3 pw-record %s --rate %d --channels 1 --format s16 "%s" >/dev/null 2>&1', ...
+                    tgt_flag, state.fs, tmp_wav);
+      system(cmd);
+      if has_valid_audio_file(tmp_wav)
+        backend_used = 'pw-record';
+      end
+    end
+
+    % 3. Fallback to ALSA CLI recorder
+    if ~has_valid_audio_file(tmp_wav) && system('which arecord >/dev/null 2>&1') == 0
+      cmd = sprintf('arecord -q -d 3 -f S16_LE -r %d -c 1 "%s" >/dev/null 2>&1', ...
+                    state.fs, tmp_wav);
+      system(cmd);
+      if has_valid_audio_file(tmp_wav)
+        backend_used = 'arecord';
+      end
+    end
+
+    if has_valid_audio_file(tmp_wav)
+      try
+        [y, fs_rec] = audioread(tmp_wav);
+        y = mean(y, 2);
+        state.fs = fs_rec;
+        recorded_ok = true;
+      catch
+        recorded_ok = false;
+      end
+    end
+    if exist(tmp_wav, 'file'), delete(tmp_wav); end
+  else
+    % Windows / macOS path
+    try
+      rec = audiorecorder(state.fs, 16, 1);
+      recordblocking(rec, 3);
+      y = getaudiodata(rec);
+      recorded_ok = ~isempty(y);
+      backend_used = 'audiorecorder';
+    catch
+      recorded_ok = false;
+    end
+  end
+
+  if ~recorded_ok || isempty(y)
+    set(state.lbl_status, 'String', 'Mic error: Install pulseaudio-utils or check mic.');
+    return;
+  end
+
+  % Remove any DC offset and check actual signal level before normalizing
+  y = y(:) - mean(y);
+  raw_peak = max(abs(y));
+  peak_db = 20 * log10(raw_peak + 1e-12);
+
+  if raw_peak > 0.02
+    y = y / raw_peak * 0.9;
+    set(state.lbl_status, 'String', sprintf('Recorded via %s (Peak: %.1f dBFS)', backend_used, peak_db));
+  else
+    set(state.lbl_status, 'String', sprintf('Low mic signal (%.1f dBFS) - pick another Mic!', peak_db));
+  end
+
+  state.raw_audio = y;
+  guidata(fig, state);
+  process_and_plot(fig);
+end
+
+function ok = has_valid_audio_file(filepath)
+  ok = false;
+  if exist(filepath, 'file')
+    info = dir(filepath);
+    if ~isempty(info) && info.bytes > 100
+      ok = true;
+    end
   end
 end
 
@@ -428,6 +544,20 @@ function cb_play(src, ~, mode)
   sig = state.proc_audio;
   if strcmp(mode, 'raw'), sig = state.raw_audio; end
 
+  if isunix() && ~ismac()
+    tmp_wav = [tempname() '.wav'];
+    audiowrite(tmp_wav, sig, state.fs);
+    if system('which paplay >/dev/null 2>&1') == 0
+      player_bin = 'paplay';
+    elseif system('which pw-play >/dev/null 2>&1') == 0
+      player_bin = 'pw-play';
+    else
+      player_bin = 'aplay -q';
+    end
+    system(sprintf('sh -c ''%s "$1"; rm -f "$1"'' _ "%s" >/dev/null 2>&1 &', player_bin, tmp_wav));
+    return;
+  end
+
   try
     state.player = audioplayer(sig, state.fs);
     play(state.player);
@@ -440,7 +570,10 @@ end
 function cb_stop(src, ~)
   fig = ancestor(src, 'figure');
   state = guidata(fig);
-  if ~isempty(state.player)
+  if isunix() && ~ismac()
+    system('pkill -x "paplay|pw-play|aplay" >/dev/null 2>&1');
+  end
+  if ~isempty(state) && isfield(state, 'player') && ~isempty(state.player)
     try, stop(state.player); catch, end
   end
 end
