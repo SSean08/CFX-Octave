@@ -1,4 +1,4 @@
-function out = fx_clippeer(x, fs, params)
+function out = fx_exp_clipper(x, fs, params)
   if nargin == 0
     out.name = 'Exponential Clipper';
     out.param_names = {'d (Clipping Magnitude Cutoff)', 'Q (Slope of Clipping)'};
